@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useCallback } from 'react';
+import { supabase } from './supabase';
 
 const SUBJECTS = ['English Language','Mathematics','Integrated Science','Social & Env. Studies','French','Arabic','Home Economics','Agriculture','Physical Education'];
 const GRADES = ['Grade 7','Grade 8','Grade 9'];
@@ -18,40 +19,31 @@ function gradeColor(letter) {
   return { A:'#1d7a4f', B:'#1d6fa4', C:'#b45309', D:'#dc2626' }[letter] || '#666';
 }
 
-const SEED = {
-  students: [
-    { id:'BUBS-001', admission:'BUBS/2024/001', name:'Aminata Jallow', password:'student123', grade:'Grade 9', section:'Section A' },
-    { id:'BUBS-002', admission:'BUBS/2024/002', name:'Lamin Camara',   password:'student456', grade:'Grade 8', section:'Section B' },
-    { id:'BUBS-003', admission:'BUBS/2024/003', name:'Fatou Ceesay',   password:'student789', grade:'Grade 7', section:'Section C' },
-  ],
-  teachers: [
-    { id:'T-001', username:'mrjarju', password:'teach123', name:'Mr. Jarju', subjects:['Mathematics','Integrated Science'] },
-    { id:'T-002', username:'mssowe',  password:'teach456', name:'Ms. Sowe',  subjects:['English Language','French'] },
-  ],
-  admin: { username:'principal', password:'admin2026' },
-  results: {
-    'BUBS/2024/001|Term 1': { 'English Language':{ca:35,ex:52}, 'Mathematics':{ca:30,ex:48}, 'Integrated Science':{ca:33,ex:50} },
-    'BUBS/2024/001|Term 3': { 'English Language':{ca:37,ex:55}, 'Mathematics':{ca:34,ex:52}, 'Integrated Science':{ca:32,ex:49} },
-  }
-};
-
 function useSchoolData() {
-  const [data, setDataState] = useState(SEED);
+  const [students, setStudents] = useState([]);
+  const [teachers, setTeachers] = useState([]);
+  const [results, setResults] = useState([]);
+  const [admin, setAdmin] = useState(null);
+  const [loading, setLoading] = useState(true);
 
-  const setData = useCallback(async (newData) => {
-    setDataState(newData);
-    try { localStorage.setItem('brimawa-data', JSON.stringify(newData)); } catch {}
-    return true;
+  const loadAll = useCallback(async () => {
+    setLoading(true);
+    const [s, t, r, a] = await Promise.all([
+      supabase.from('students').select('*'),
+      supabase.from('teachers').select('*'),
+      supabase.from('results').select('*'),
+      supabase.from('admin_account').select('*').single(),
+    ]);
+    setStudents(s.data || []);
+    setTeachers(t.data || []);
+    setResults(r.data || []);
+    setAdmin(a.data || null);
+    setLoading(false);
   }, []);
 
-  useEffect(() => {
-    try {
-      const raw = localStorage.getItem('brimawa-data');
-      if (raw) setDataState(JSON.parse(raw));
-    } catch {}
-  }, []);
+  useEffect(() => { loadAll(); }, [loadAll]);
 
-  return { data, setData };
+  return { students, teachers, results, admin, loading, reload: loadAll };
 }
 
 function Toast({ msg, type, onDone }) {
@@ -69,13 +61,21 @@ function Badge({ letter }) {
 }
 
 export default function App() {
-  const { data, setData } = useSchoolData();
+  const { students, teachers, results, admin, loading, reload } = useSchoolData();
   const [view, setView] = useState('landing');
   const [session, setSession] = useState(null);
   const [toasts, setToasts] = useState([]);
 
   const pushToast = (msg, type='') => setToasts(t => [...t, { id: Date.now()+Math.random(), msg, type }]);
   const popToast = (id) => setToasts(t => t.filter(x => x.id !== id));
+
+  if (loading) {
+    return (
+      <div style={{ minHeight:'100vh', display:'flex', alignItems:'center', justifyContent:'center', background:'#0c3823', color:'#fff' }}>
+        Loading school data…
+      </div>
+    );
+  }
 
   return (
     <div style={{ fontFamily:"system-ui, sans-serif", minHeight:'100vh', background:'#f7fbf9' }}>
@@ -85,17 +85,17 @@ export default function App() {
 
       {view === 'landing' && <Landing onEnter={() => setView('login')} />}
       {view === 'login' && (
-        <Login data={data} onBack={() => setView('landing')}
+        <Login students={students} teachers={teachers} admin={admin} onBack={() => setView('landing')}
           onLogin={(role, payload) => { setSession({ role, ...payload }); setView(role); pushToast(`Welcome, ${payload.name || payload.username}!`, 'success'); }} />
       )}
       {view === 'student' && session && (
-        <StudentDashboard student={session} data={data} onLogout={() => { setSession(null); setView('landing'); }} />
+        <StudentDashboard student={session} results={results} onLogout={() => { setSession(null); setView('landing'); }} />
       )}
       {view === 'teacher' && session && (
-        <TeacherDashboard teacher={session} data={data} setData={setData} onLogout={() => { setSession(null); setView('landing'); }} toast={pushToast} />
+        <TeacherDashboard teacher={session} students={students} results={results} reload={reload} onLogout={() => { setSession(null); setView('landing'); }} toast={pushToast} />
       )}
       {view === 'admin' && session && (
-        <AdminDashboard data={data} setData={setData} onLogout={() => { setSession(null); setView('landing'); }} toast={pushToast} />
+        <AdminDashboard students={students} teachers={teachers} results={results} reload={reload} onLogout={() => { setSession(null); setView('landing'); }} toast={pushToast} />
       )}
     </div>
   );
@@ -116,7 +116,7 @@ function Landing({ onEnter }) {
   );
 }
 
-function Login({ data, onLogin, onBack }) {
+function Login({ students, teachers, admin, onLogin, onBack }) {
   const [role, setRole] = useState('student');
   const [u, setU] = useState('');
   const [p, setP] = useState('');
@@ -127,16 +127,16 @@ function Login({ data, onLogin, onBack }) {
     const username = u.trim();
     const password = p.trim();
     if (!username || !password) { setErr('Please fill in both fields.'); return; }
-    if (role === 'student') {console.log('LOGIN ATTEMPT:', JSON.stringify({ username, password, students: data.students }));
-      const s = data.students.find(s => s.admission.toUpperCase() === username.toUpperCase() && s.password === password);
+    if (role === 'student') {
+      const s = students.find(s => s.admission.toUpperCase() === username.toUpperCase() && s.password === password);
       if (!s) { setErr('Invalid admission number or password.'); return; }
       onLogin('student', s);
     } else if (role === 'teacher') {
-      const t = data.teachers.find(t => t.username.toLowerCase() === username.toLowerCase() && t.password === password);
+      const t = teachers.find(t => t.username.toLowerCase() === username.toLowerCase() && t.password === password);
       if (!t) { setErr('Invalid teacher username or password.'); return; }
       onLogin('teacher', t);
     } else {
-      if (username.toLowerCase() === data.admin.username.toLowerCase() && password === data.admin.password) {
+      if (admin && username.toLowerCase() === admin.username.toLowerCase() && password === admin.password) {
         onLogin('admin', { username });
       } else { setErr('Invalid admin credentials.'); }
     }
@@ -183,14 +183,14 @@ function Login({ data, onLogin, onBack }) {
   );
 }
 
-function StudentDashboard({ student, data, onLogout }) {
+function StudentDashboard({ student, results, onLogout }) {
   const [term, setTerm] = useState('Term 3');
-  const key = `${student.admission}|${term}`;
-  const results = data.results[key] || {};
-  const rows = Object.entries(results).map(([subject, sc]) => {
-    const total = sc.ca + sc.ex;
-    return { subject, ca:sc.ca, ex:sc.ex, total, grade: gradeLetter(total) };
-  });
+  const rows = results
+    .filter(r => r.admission === student.admission && r.term === term)
+    .map(r => {
+      const total = r.ca + r.exam;
+      return { subject: r.subject, ca: r.ca, ex: r.exam, total, grade: gradeLetter(total) };
+    });
   const avg = rows.length ? (rows.reduce((a,r)=>a+r.total,0) / rows.length).toFixed(1) : null;
 
   return (
@@ -245,19 +245,20 @@ function StudentDashboard({ student, data, onLogout }) {
   );
 }
 
-function TeacherDashboard({ teacher, data, setData, onLogout, toast }) {
+function TeacherDashboard({ teacher, students, results, reload, onLogout, toast }) {
   const [term, setTerm] = useState('Term 1');
   const [subject, setSubject] = useState(teacher.subjects[0]);
   const [draft, setDraft] = useState({});
+  const [saving, setSaving] = useState(false);
 
   useEffect(() => {
     const next = {};
-    data.students.forEach(s => {
-      const existing = (data.results[`${s.admission}|${term}`] || {})[subject];
-      next[s.admission] = existing ? { ca: existing.ca, ex: existing.ex } : { ca:'', ex:'' };
+    students.forEach(s => {
+      const existing = results.find(r => r.admission === s.admission && r.term === term && r.subject === subject);
+      next[s.admission] = existing ? { ca: existing.ca, ex: existing.exam } : { ca:'', ex:'' };
     });
     setDraft(next);
-  }, [term, subject, data]);
+  }, [term, subject, students, results]);
 
   const setVal = (admission, field, val) => {
     const num = val === '' ? '' : Math.max(0, Math.min(field==='ca'?40:60, Number(val)||0));
@@ -265,17 +266,19 @@ function TeacherDashboard({ teacher, data, setData, onLogout, toast }) {
   };
 
   const saveAll = async () => {
-    const newData = JSON.parse(JSON.stringify(data));
+    setSaving(true);
     let count = 0;
-    Object.entries(draft).forEach(([admission, sc]) => {
-      if (sc.ca === '' && sc.ex === '') return;
-      const key = `${admission}|${term}`;
-      if (!newData.results[key]) newData.results[key] = {};
-      newData.results[key][subject] = { ca: Number(sc.ca)||0, ex: Number(sc.ex)||0 };
-      count++;
-    });
-    const ok = await setData(newData);
-    toast(ok ? `Saved ${count} scores for ${subject} — ${term}` : 'Save failed', ok ? 'success':'error');
+    for (const [admission, sc] of Object.entries(draft)) {
+      if (sc.ca === '' && sc.ex === '') continue;
+      const { error } = await supabase.from('results').upsert({
+        admission, term, subject,
+        ca: Number(sc.ca)||0, exam: Number(sc.ex)||0
+      }, { onConflict: 'admission,term,subject' });
+      if (!error) count++;
+    }
+    await reload();
+    setSaving(false);
+    toast(`Saved ${count} scores for ${subject} — ${term}`, 'success');
   };
 
   return (
@@ -305,7 +308,7 @@ function TeacherDashboard({ teacher, data, setData, onLogout, toast }) {
               <th style={th}>Student</th><th style={th}>Admission No.</th><th style={{...th,textAlign:'center'}}>CA (max 40)</th><th style={{...th,textAlign:'center'}}>Exam (max 60)</th><th style={{...th,textAlign:'center'}}>Total</th>
             </tr></thead>
             <tbody>
-              {data.students.map(s => {
+              {students.map(s => {
                 const v = draft[s.admission] || { ca:'', ex:'' };
                 const total = (Number(v.ca)||0) + (Number(v.ex)||0);
                 return (
@@ -321,8 +324,8 @@ function TeacherDashboard({ teacher, data, setData, onLogout, toast }) {
             </tbody>
           </table>
           <div style={{ padding:'18px 24px', background:'#f7fbf9', borderTop:'1px solid #edf4f0', display:'flex', justifyContent:'flex-end' }}>
-            <button onClick={saveAll} style={{ background:'#0c3823', color:'#fff', fontWeight:700, padding:'12px 28px', borderRadius:9, border:'none', cursor:'pointer' }}>
-              💾 Save All Scores
+            <button onClick={saveAll} disabled={saving} style={{ background:'#0c3823', color:'#fff', fontWeight:700, padding:'12px 28px', borderRadius:9, border:'none', cursor:'pointer', opacity: saving?0.6:1 }}>
+              {saving ? 'Saving…' : '💾 Save All Scores'}
             </button>
           </div>
         </div>
@@ -337,26 +340,31 @@ const th = { padding:'12px 20px', textAlign:'left', fontSize:11, fontWeight:700,
 const td = { padding:'10px 20px', borderBottom:'1px solid #edf4f0', fontSize:13.5 };
 const inp = { width:64, padding:'7px 8px', borderRadius:6, border:'1.5px solid #c8dbd2', textAlign:'center', fontSize:13.5 };
 
-function AdminDashboard({ data, setData, onLogout, toast }) {
+function AdminDashboard({ students, teachers, results, reload, onLogout, toast }) {
   const [tab, setTab] = useState('students');
   const [newStudent, setNewStudent] = useState({ name:'', grade:'Grade 7', section:'Section A' });
   const [newTeacher, setNewTeacher] = useState({ name:'', subjects:[] });
 
   const addStudent = async () => {
     if (!newStudent.name.trim()) { toast('Enter a student name','error'); return; }
-    const nextNum = (data.students.length + 1).toString().padStart(3,'0');
+    const nextNum = (students.length + 1).toString().padStart(3,'0');
     const admission = `BUBS/2024/${nextNum}`;
     const password = 'student' + Math.floor(100+Math.random()*900);
-    const student = { id:'BUBS-'+nextNum, admission, name:newStudent.name.trim(), password, grade:newStudent.grade, section:newStudent.section };
-    const next = { ...data, students:[...data.students, student] };
-    const ok = await setData(next);
-    if (ok) { toast(`Added ${student.name} — login: ${admission} / ${password}`, 'success'); setNewStudent({ name:'', grade:'Grade 7', section:'Section A' }); }
+    const { error } = await supabase.from('students').insert({
+      id: 'BUBS-'+nextNum, admission, name: newStudent.name.trim(), password, grade: newStudent.grade, section: newStudent.section
+    });
+    if (!error) {
+      await reload();
+      toast(`Added ${newStudent.name} — login: ${admission} / ${password}`, 'success');
+      setNewStudent({ name:'', grade:'Grade 7', section:'Section A' });
+    } else {
+      toast('Error adding student: ' + error.message, 'error');
+    }
   };
 
   const removeStudent = async (admission) => {
-    const next = { ...data, students: data.students.filter(s=>s.admission!==admission) };
-    const ok = await setData(next);
-    if (ok) toast('Student removed', 'success');
+    const { error } = await supabase.from('students').delete().eq('admission', admission);
+    if (!error) { await reload(); toast('Student removed', 'success'); }
   };
 
   const toggleSubject = (subj) => {
@@ -365,18 +373,23 @@ function AdminDashboard({ data, setData, onLogout, toast }) {
 
   const addTeacher = async () => {
     if (!newTeacher.name.trim() || newTeacher.subjects.length===0) { toast('Enter name and at least one subject','error'); return; }
-    const username = newTeacher.name.trim().toLowerCase().replace(/[^a-z]/g,'').slice(0,10) || 'teacher'+data.teachers.length;
+    const username = newTeacher.name.trim().toLowerCase().replace(/[^a-z]/g,'').slice(0,10) || 'teacher'+teachers.length;
     const password = 'teach' + Math.floor(100+Math.random()*900);
-    const teacher = { id:'T-'+(data.teachers.length+1).toString().padStart(3,'0'), username, password, name:newTeacher.name.trim(), subjects:newTeacher.subjects };
-    const next = { ...data, teachers:[...data.teachers, teacher] };
-    const ok = await setData(next);
-    if (ok) { toast(`Added ${teacher.name} — login: ${username} / ${password}`, 'success'); setNewTeacher({ name:'', subjects:[] }); }
+    const { error } = await supabase.from('teachers').insert({
+      id: 'T-'+(teachers.length+1).toString().padStart(3,'0'), username, password, name: newTeacher.name.trim(), subjects: newTeacher.subjects
+    });
+    if (!error) {
+      await reload();
+      toast(`Added ${newTeacher.name} — login: ${username} / ${password}`, 'success');
+      setNewTeacher({ name:'', subjects:[] });
+    } else {
+      toast('Error adding teacher: ' + error.message, 'error');
+    }
   };
 
   const removeTeacher = async (username) => {
-    const next = { ...data, teachers: data.teachers.filter(t=>t.username!==username) };
-    const ok = await setData(next);
-    if (ok) toast('Teacher removed', 'success');
+    const { error } = await supabase.from('teachers').delete().eq('username', username);
+    if (!error) { await reload(); toast('Teacher removed', 'success'); }
   };
 
   return (
@@ -384,9 +397,9 @@ function AdminDashboard({ data, setData, onLogout, toast }) {
       <TopBar title="Admin Portal" subtitle="Principal's Office" onLogout={onLogout} />
       <div style={{ maxWidth:1000, margin:'0 auto', padding:'32px 24px' }}>
         <div style={{ display:'grid', gridTemplateColumns:'repeat(3,1fr)', gap:16, marginBottom:28 }}>
-          <Stat label="Total Students" value={data.students.length} />
-          <Stat label="Total Teachers" value={data.teachers.length} />
-          <Stat label="Result Records" value={Object.keys(data.results).length} />
+          <Stat label="Total Students" value={students.length} />
+          <Stat label="Total Teachers" value={teachers.length} />
+          <Stat label="Result Records" value={results.length} />
         </div>
         <div style={{ display:'flex', gap:8, marginBottom:24 }}>
           {['students','teachers','results'].map(t => (
@@ -402,7 +415,7 @@ function AdminDashboard({ data, setData, onLogout, toast }) {
               <table style={{ width:'100%', borderCollapse:'collapse' }}>
                 <thead><tr style={{background:'#edf4f0'}}><th style={th}>Name</th><th style={th}>Admission</th><th style={th}>Grade</th><th style={th}>Password</th><th style={th}></th></tr></thead>
                 <tbody>
-                  {data.students.map(s => (
+                  {students.map(s => (
                     <tr key={s.admission}>
                       <td style={td}>{s.name}</td>
                       <td style={{...td, fontFamily:'monospace', fontSize:12}}>{s.admission}</td>
@@ -435,11 +448,11 @@ function AdminDashboard({ data, setData, onLogout, toast }) {
               <table style={{ width:'100%', borderCollapse:'collapse' }}>
                 <thead><tr style={{background:'#edf4f0'}}><th style={th}>Name</th><th style={th}>Username</th><th style={th}>Subjects</th><th style={th}>Password</th><th style={th}></th></tr></thead>
                 <tbody>
-                  {data.teachers.map(t => (
+                  {teachers.map(t => (
                     <tr key={t.username}>
                       <td style={td}>{t.name}</td>
                       <td style={{...td, fontFamily:'monospace', fontSize:12}}>{t.username}</td>
-                      <td style={{...td, fontSize:12.5}}>{t.subjects.join(', ')}</td>
+                      <td style={{...td, fontSize:12.5}}>{(t.subjects||[]).join(', ')}</td>
                       <td style={{...td, fontFamily:'monospace', fontSize:12, color:'#8aaa98'}}>{t.password}</td>
                       <td style={td}><button onClick={()=>removeTeacher(t.username)} style={delBtn}>Remove</button></td>
                     </tr>
@@ -465,23 +478,28 @@ function AdminDashboard({ data, setData, onLogout, toast }) {
         )}
         {tab === 'results' && (
           <Panel title="All Result Records">
-            {Object.keys(data.results).length === 0 ? (
+            {results.length === 0 ? (
               <p style={{color:'#8aaa98', padding:'12px 0'}}>No results entered yet.</p>
             ) : (
               <div style={{ display:'flex', flexDirection:'column', gap:10 }}>
-                {Object.entries(data.results).map(([key, subjects]) => {
-                  const [admission, term] = key.split('|');
-                  const student = data.students.find(s=>s.admission===admission);
-                  return (
-                    <div key={key} style={{ border:'1px solid #edf4f0', borderRadius:10, padding:'12px 16px' }}>
-                      <div style={{ fontWeight:700, fontSize:13.5, marginBottom:6 }}>{student?student.name:admission} — {term}</div>
+                {students.map(s => {
+                  const studentResults = results.filter(r => r.admission === s.admission);
+                  if (studentResults.length === 0) return null;
+                  const byTerm = {};
+                  studentResults.forEach(r => {
+                    if (!byTerm[r.term]) byTerm[r.term] = [];
+                    byTerm[r.term].push(r);
+                  });
+                  return Object.entries(byTerm).map(([term, recs]) => (
+                    <div key={s.admission+term} style={{ border:'1px solid #edf4f0', borderRadius:10, padding:'12px 16px' }}>
+                      <div style={{ fontWeight:700, fontSize:13.5, marginBottom:6 }}>{s.name} — {term}</div>
                       <div style={{ display:'flex', flexWrap:'wrap', gap:8 }}>
-                        {Object.entries(subjects).map(([subj,sc]) => (
-                          <span key={subj} style={{ fontSize:12, background:'#edf4f0', padding:'4px 10px', borderRadius:6 }}>{subj}: {sc.ca+sc.ex}/100</span>
+                        {recs.map(r => (
+                          <span key={r.subject} style={{ fontSize:12, background:'#edf4f0', padding:'4px 10px', borderRadius:6 }}>{r.subject}: {r.ca+r.exam}/100</span>
                         ))}
                       </div>
                     </div>
-                  );
+                  ));
                 })}
               </div>
             )}
